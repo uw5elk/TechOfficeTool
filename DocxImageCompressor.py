@@ -117,7 +117,8 @@ class App(tk.Tk):
         self.dry_run_var = tk.BooleanVar(value=True)
         self.delete_doc_var = tk.BooleanVar(value=False)
         self.modern_var = tk.BooleanVar(value=False)
-        self.template_var = tk.StringVar(value="IMG_{n:04d}")
+        self.template_var = tk.StringVar(value=core.RENAME_DEFAULT_TEMPLATE)
+        self.rename_exts_var = tk.StringVar(value="")
         self.start_num_var = tk.IntVar(value=1)
         self.sort_var = tk.StringVar(value=SORT_OPTIONS[0])
 
@@ -179,6 +180,10 @@ class App(tk.Tk):
         row2 = ttk.Frame(self.ren_opts); row2.pack(anchor="w", pady=4)
         ttk.Label(row2, text="Старт:").pack(side=tk.LEFT)
         ttk.Spinbox(row2, from_=0, to=999999, width=8, textvariable=self.start_num_var).pack(side=tk.LEFT, padx=6)
+        row_ext = ttk.Frame(self.ren_opts); row_ext.pack(anchor="w", pady=4)
+        ttk.Label(row_ext, text="Тільки розширення:").pack(side=tk.LEFT)
+        ttk.Entry(row_ext, textvariable=self.rename_exts_var, width=24).pack(side=tk.LEFT, padx=6)
+        ttk.Label(row_ext, text="напр. jpg, pdf (порожньо - усі файли)", foreground="#aaaaaa").pack(side=tk.LEFT)
         row3 = ttk.Frame(self.ren_opts); row3.pack(anchor="w", pady=4)
         ttk.Label(row3, text="Сортування:").pack(side=tk.LEFT)
         ttk.Combobox(row3, textvariable=self.sort_var, values=list(SORT_OPTIONS), state="readonly", width=25).pack(side=tk.LEFT, padx=6)
@@ -221,7 +226,7 @@ class App(tk.Tk):
         elif mode == MODE_IMAGES:
             self.lbl_level.grid(); self.level_cb.grid(); self.img_opts.grid(); self.lbl_in.configure(text="Папка зображень:"); self._show_output(True)
         elif mode == MODE_RENAME:
-            self.ren_opts.grid(); self.lbl_in.configure(text="Папка фото:"); self._show_output(False)
+            self.ren_opts.grid(); self.lbl_in.configure(text="Папка з файлами:"); self._show_output(False)
         elif mode == MODE_EXIF:
             self.exif_opts.grid(); self.lbl_in.configure(text="Папка зображень:"); self._show_output(False)
         self.update_idletasks()
@@ -288,7 +293,7 @@ class App(tk.Tk):
             except Exception:
                 messagebox.showerror("Помилка", "Поле «Старт» має бути цілим числом.")
                 return
-            bad = core.validate_template(self.template_var.get().strip() or "IMG_{n:04d}")
+            bad = core.validate_template(self.template_var.get().strip() or core.RENAME_DEFAULT_TEMPLATE)
             if bad:
                 messagebox.showerror("Помилка", bad)
                 return
@@ -321,6 +326,7 @@ class App(tk.Tk):
             delete_doc=self.delete_doc_var.get(),
             modern_format=self.modern_var.get(),
             template=self.template_var.get(),
+            rename_exts=self.rename_exts_var.get(),
             start_num=start_num,
             sort=self.sort_var.get(),
         )

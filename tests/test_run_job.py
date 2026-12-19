@@ -98,10 +98,10 @@ def test_docx_mode_recursive_and_counts(tmp_path, noise):
 def test_rename_dry_run_changes_nothing_then_real(tmp_path):
     for n in ("b.jpg", "a.jpg"):
         Image.new("RGB", (8, 8)).save(tmp_path / n)
-    msg = c.run_job(cfg(c.MODE_RENAME, tmp_path, dry_run=True))
+    msg = c.run_job(cfg(c.MODE_RENAME, tmp_path, template="IMG_{n:04d}", dry_run=True))
     assert "a.jpg → IMG_0001.jpg" in msg
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.jpg", "b.jpg"]
-    msg = c.run_job(cfg(c.MODE_RENAME, tmp_path, dry_run=False))
+    msg = c.run_job(cfg(c.MODE_RENAME, tmp_path, template="IMG_{n:04d}", dry_run=False))
     assert "Перейменовано: 2" in msg and "Журнал" not in msg
     assert sorted(p.name for p in tmp_path.iterdir()) == ["IMG_0001.jpg", "IMG_0002.jpg"]  # і жодних службових файлів
 
@@ -174,3 +174,37 @@ def test_scan_reports_progress_with_zero_total(tmp_path):
     seen = []
     c.run_job(cfg(c.MODE_EXIF, tmp_path, recursive=True), progress=lambda i, t, n: seen.append((i, t, n)))
     assert seen and all(i == 0 and t == 0 and "Пошук" in n for i, t, n in seen)
+
+
+def test_rename_mode_handles_any_file_type(tmp_path):
+    Image.new("RGB", (8, 8)).save(tmp_path / "c.jpg")
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4")
+    (tmp_path / "b.txt").write_text("x")
+    (tmp_path / "Thumbs.db").write_bytes(b"x")
+    (tmp_path / ".hidden").write_text("x")
+    msg = c.run_job(cfg(c.MODE_RENAME, tmp_path, dry_run=False))
+    assert "Перейменовано: 3" in msg
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        ".hidden", "File_0001.pdf", "File_0002.txt", "File_0003.jpg", "Thumbs.db",
+    ]
+
+
+def test_rename_mode_extension_filter(tmp_path):
+    Image.new("RGB", (8, 8)).save(tmp_path / "a.JPG")
+    (tmp_path / "b.pdf").write_bytes(b"%PDF")
+    (tmp_path / "c.txt").write_text("x")
+    msg = c.run_job(cfg(c.MODE_RENAME, tmp_path, rename_exts=".jpg; PDF", dry_run=False))
+    assert "Перейменовано: 2" in msg
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["File_0001.JPG", "File_0002.pdf", "c.txt"]
+
+
+def test_rename_mode_filter_with_no_matches(tmp_path):
+    (tmp_path / "a.txt").write_text("x")
+    msg = c.run_job(cfg(c.MODE_RENAME, tmp_path, rename_exts="pdf", dry_run=False))
+    assert ".pdf" in msg and (tmp_path / "a.txt").exists()
+
+
+def test_parse_ext_filter():
+    assert c.parse_ext_filter("") is None
+    assert c.parse_ext_filter("  , ; ") is None
+    assert c.parse_ext_filter("jpg, .PNG  pdf") == {".jpg", ".png", ".pdf"}

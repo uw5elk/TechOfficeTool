@@ -18,6 +18,7 @@ import posixpath
 import re
 import shutil
 import struct
+import sys
 import tempfile
 import time
 import uuid
@@ -63,7 +64,7 @@ LEVELS = {
 MODE_CONVERT = "Конвертувати .doc → .docx"
 MODE_DOCX = "Стиснути зображення в .docx"
 MODE_IMAGES = "Стиснути звичайні зображення"
-MODE_RENAME = "Перейменувати фото"
+MODE_RENAME = "Перейменувати файли"
 MODE_EXIF = "Видалити EXIF"
 # Порядок = порядок у випадаючому списку. Конвертація - перша.
 MODES = (MODE_CONVERT, MODE_DOCX, MODE_IMAGES, MODE_RENAME, MODE_EXIF)
@@ -71,6 +72,9 @@ MODES = (MODE_CONVERT, MODE_DOCX, MODE_IMAGES, MODE_RENAME, MODE_EXIF)
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".tif", ".webp"}
 # Word (OOXML) не підтримує webp, тому в .docx його не чіпаємо.
 DOCX_IMG_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff"}
+RENAME_DEFAULT_TEMPLATE = "File_{n:04d}"
+# службові файли, які режим перейменування ніколи не чіпає
+_RENAME_SKIP_NAMES = {"thumbs.db", "desktop.ini", ".ds_store"}
 SORT_OPTIONS = ("За іменем", "За датою EXIF", "За датою файлу", "Без сортування")
 
 ORIENTATION_TAG = 0x0112
@@ -211,7 +215,7 @@ def _copy_times(st: os.stat_result, dst: Path) -> None:
 def _find_files(
     root: Path,
     recursive: bool,
-    exts,
+    exts,  # None - будь-які файли
     exclude: Optional[Path] = None,
     cancel=None,
     on_scan: Optional[Callable[[int], None]] = None,
@@ -233,7 +237,7 @@ def _find_files(
                 continue
         except OSError:
             continue
-        if f.suffix.lower() not in exts:
+        if exts is not None and f.suffix.lower() not in exts:
             continue
         if exclude is not None and _is_under(f, exclude):
             continue
@@ -888,7 +892,7 @@ def _get_exif_datetime(im: Image.Image):
 
 
 def _get_date_for_sort(p: Path, mode: str):
-    if mode.startswith("За датою EXIF"):
+    if mode.startswith("За датою EXIF") and p.suffix.lower() in IMG_EXTS:
         try:
             with Image.open(p) as im:
                 dt = _get_exif_datetime(im)
@@ -897,19 +901,20 @@ def _get_date_for_sort(p: Path, mode: str):
         except Exception:
             pass
         return p.stat().st_mtime
-    if mode.startswith("За датою файлу"):
+    if mode.startswith("За датою"):
         return p.stat().st_mtime
     return 0
 
 
 def _get_exif_date_str(p: Path) -> str:
-    try:
-        with Image.open(p) as im:
-            dt = _get_exif_datetime(im)
-            if dt:
-                return dt.strftime("%Y-%m-%d")
-    except Exception:
-        pass
+    if p.suffix.lower() in IMG_EXTS:  # у не-зображень EXIF немає - одразу дата файлу
+        try:
+            with Image.open(p) as im:
+                dt = _get_exif_datetime(im)
+                if dt:
+                    return dt.strftime("%Y-%m-%d")
+        except Exception:
+            pass
     return datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d")
 
 
@@ -940,6 +945,28 @@ def format_name(template: str, n: int, src: Path) -> str:
         name = f"{src.stem}_{n}"
     name = _BAD_NAME_CHARS.sub("_", name).strip(" .")
     return name or f"{src.stem}_{n}"
+
+
+def parse_ext_filter(text: str) -> Optional[set]:
+    """"jpg, .PNG pdf" -> {".jpg", ".png", ".pdf"}; порожньо -> None (усі файли)."""
+    exts = {"." + e.strip().lstrip(".").lower() for e in re.split(r"[\s,;]+", text or "") if e.strip().lstrip(".")}
+    return exts or None
+
+
+def _rename_candidates(files) -> list:
+    """Прибирає службові файли: приховані, тимчасові, Thumbs.db, саму програму."""
+    me = None
+    if getattr(sys, "frozen", False):
+        me = _norm(Path(sys.executable))
+    out = []
+    for f in files:
+        low = f.name.lower()
+        if low.startswith(".") or low.endswith(".tot_tmp") or low in _RENAME_SKIP_NAMES:
+            continue
+        if me is not None and _norm(f) == me:
+            continue
+        out.append(f)
+    return out
 
 
 def plan_renames(files, template: str, start: int, sort_mode: str) -> list:
@@ -1248,7 +1275,8 @@ class JobConfig:
     dry_run: bool = True
     delete_doc: bool = False
     modern_format: bool = False
-    template: str = "IMG_{n:04d}"
+    template: str = RENAME_DEFAULT_TEMPLATE
+    rename_exts: str = ""  # порожньо - усі файли
     start_num: int = 1
     sort: str = SORT_OPTIONS[0]
 
@@ -1436,15 +1464,18 @@ def run_job(
         return msg
 
     if cfg.mode == MODE_RENAME:
-        tmpl = cfg.template.strip() or "IMG_{n:04d}"
+        tmpl = cfg.template.strip() or RENAME_DEFAULT_TEMPLATE
         bad = validate_template(tmpl)
         if bad:
             return bad
-        files = find(cfg.recursive, IMG_EXTS)
+        exts = parse_ext_filter(cfg.rename_exts)
+        files = _rename_candidates(find(cfg.recursive, exts))
         if _cancelled(cancel):
             return cancelled_scan
         if not files:
-            return "У вибраній папці не знайдено зображень для перейменування."
+            if exts:
+                return "У вибраній папці не знайдено файлів з розширеннями: " + ", ".join(sorted(exts))
+            return "У вибраній папці не знайдено файлів для перейменування."
         planned = plan_renames(files, tmpl, cfg.start_num, cfg.sort)
         if cfg.dry_run:
             lines = [f"Знайдено: {len(planned)}", "План (перші 50):"]
